@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>New Year Mario</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0b1026;
+    font-family: 'Segoe UI', Arial, sans-serif; touch-action: none; }
+  canvas#cv { display: block; width: 100vw; height: 100vh; }
+  .overlay { position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; color: #fff; text-align: center;
+    background: rgba(8,12,40,.85); z-index: 10; padding: 20px; }
+  .overlay.scrollable { overflow-y: auto; justify-content: flex-start; padding-top: 24px; }
+  .overlay.scrollable::-webkit-scrollbar { width: 10px; }
+  .overlay.scrollable::-webkit-scrollbar-thumb { background: #3a4a9a; border-radius: 6px; }
+  h1 { font-size: 40px; color: #ffd76e; text-shadow: 0 0 18px #ff9d3c; margin-bottom: 8px; }
+  .btn { background: linear-gradient(#3f8cff,#2456c9); color: #fff; border: none;
+    padding: 14px 34px; font-size: 20px; border-radius: 12px; cursor: pointer; margin: 6px; }
+  .btn:active { transform: scale(.96); }
+  .btn.green { background: linear-gradient(#41c46a,#1f8a3e); }
+  .btn.red { background: linear-gradient(#ff7a7a,#c93b3b); }
+  .shop-grid { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; max-width: 780px; }
+  .tier-h { width: 100%; text-align: left; color: #ffd76e; font-weight: bold; font-size: 18px;
+    border-left: 4px solid #ffd76e; padding-left: 10px; margin-top: 10px; }
+  .skin { background: #1c2350; border: 2px solid #3a4a9a; border-radius: 12px;
+    padding: 8px; width: 118px; display: flex; flex-direction: column; align-items: center; }
+  .skin canvas { width: 52px; height: 52px; image-rendering: pixelated; }
+  .skin .name { font-size: 12px; margin: 4px 0; min-height: 28px; display: flex; align-items: center; text-align: center; }
+  .touch { position: fixed; bottom: 16px; display: none; z-index: 5; user-select: none; }
+  .tbtn { width: 64px; height: 64px; border-radius: 50%; background: rgba(255,255,255,.15);
+    border: 2px solid rgba(255,255,255,.35); color: #fff; font-size: 26px; display: flex;
+    align-items: center; justify-content: center; }
+  #tLeft { left: 16px; } #tRight { left: 96px; } #tJump { right: 16px; width: 84px; height: 84px; }
+  #tShop { position: fixed; top: 14px; right: 14px; display: none; z-index: 5; user-select: none; }
+  #tShop .tbtn { width: 52px; height: 52px; font-size: 22px; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div class="overlay" id="menu">
+  <h1>🎄 С Новым годом!</h1>
+  <p style="margin-bottom:16px">New Year Mario — собери 10 монеток на уровне и пройди все 5!</p>
+  <div><span id="moneyLbl" style="font-size:20px;color:#ffd76e">💰 0 ₽</span></div>
+  <div style="margin-top:16px">
+    <button class="btn green" onclick="startGame()">Играть</button>
+    <button class="btn" onclick="openShop()">Магазин скинов (E)</button>
+  </div>
+  <p style="margin-top:14px;font-size:13px;opacity:.7">
+    ← → или A/D — идти · Пробел / ↑ — прыжок · E — магазин · M — музыка · ESC — пауза</p>
+</div>
+
+<div class="overlay scrollable" id="shopOv" style="display:none">
+  <h1 style="font-size:30px">🛍 Магазин скинов</h1>
+  <p id="shopMoney" style="color:#ffd76e;margin-bottom:10px"></p>
+  <div class="shop-grid" id="shopGrid"></div>
+  <button class="btn red" style="margin-top:16px" onclick="closeShop()">Закрыть (E)</button>
+</div>
+
+<div class="overlay" id="msgOv" style="display:none">
+  <h1 id="msgTitle"></h1>
+  <p id="msgText" style="margin-bottom:16px"></p>
+  <button class="btn green" id="msgBtn" onclick="msgAction()">OK</button>
+</div>
+
+<div class="touch" id="tLeft"><div class="tbtn">◀</div></div>
+<div class="touch" id="tRight"><div class="tbtn">▶</div></div>
+<div class="touch" id="tJump"><div class="tbtn">⬆</div></div>
+<div class="touch" id="tShop"><div class="tbtn">🛍</div></div>
+
+<script>
+'use strict';
+const COINS_NEED = 10; // сколько монет нужно, чтобы пройти уровень
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+let W = 0, H = 0, TS = 48;
+function resize() {
+  W = cv.width = window.innerWidth; H = cv.height = window.innerHeight;
+  TS = Math.max(36, Math.min(56, Math.round(H / 14)));
+  if (typeof player !== 'undefined' && player) { player.w = TS * .7; player.h = TS * .92; }
+}
+window.addEventListener('resize', resize);
+
+// ---------- СОХРАНЕНИЕ ----------
+// рубли живут только в рамках запуска — каждый старт с нуля
+let money = 0;
+let save = { skins: ['classic'], skin: 'classic' };
+try { const s = localStorage.getItem('nym_save2'); if (s) save = Object.assign(save, JSON.parse(s)); } catch (e) {}
+function persist() { try { localStorage.setItem('nym_save2', JSON.stringify(save)); } catch (e) {} }
+
+// ---------- СКИНЫ: 50 штук + классический бесплатно ----------
+const SKINS = [
+  { id:'classic', name:'Классический Марио', price:0, body:'#e03c28', hat:'#e03c28', pants:'#2b57c4', skinC:'#f2b48c', style:'cap', tier:0 },
+  {id:'elf', name:'Эльф', price:100, body:'#3fae4a', hat:'#2f8f3a', pants:'#2b57c4', skinC:'#f2b48c', style:'elf', tier:0},
+  {id:'snowman', name:'Снеговик', price:100, body:'#f4f8ff', hat:'#333a55', pants:'#f4f8ff', skinC:'#ffffff', style:'cap', tier:0},
+  {id:'snowflake', name:'Снежинка', price:150, body:'#dff2ff', hat:'#bfe3ff', pants:'#dff2ff', skinC:'#ffffff', style:'halo', tier:0},
+  {id:'choco', name:'Шоколадка', price:150, body:'#6b3f1a', hat:'#8a6242', pants:'#4a2f14', skinC:'#6b3f1a', style:'cap', tier:0},
+  {id:'frostmage', name:'Морозный маг', price:200, body:'#7fd4ff', hat:'#2b57c4', pants:'#1c2350', skinC:'#cfe9ff', style:'wizard', tier:0},
+  {id:'deer', name:'Олень', price:200, body:'#a5652c', hat:'#a5652c', pants:'#6b3f1a', skinC:'#c98a4b', style:'horns', tier:0},
+  {id:'tangerine', name:'Мандаринка', price:250, body:'#ff8c3a', hat:'#2aa752', pants:'#ff8c3a', skinC:'#ffb066', style:'cap', tier:0},
+  {id:'penguin', name:'Пингвин', price:250, body:'#23283f', hat:'#ffd23e', pants:'#23283f', skinC:'#f4f8ff', style:'cap', tier:0},
+  {id:'mouse', name:'Мышка-норушка', price:250, body:'#9fb3d1', hat:'#cfd8ea', pants:'#6b7f9e', skinC:'#e8eef7', style:'cap', tier:0},
+  {id:'polarbear', name:'Полярный мишка', price:300, body:'#f4f8ff', hat:'#cfd8ea', pants:'#dfe6f2', skinC:'#f4f8ff', style:'cap', tier:0},
+  {id:'gnome', name:'Гном', price:300, body:'#4a6fc4', hat:'#e03c28', pants:'#333a55', skinC:'#f2b48c', style:'wizard', tier:0},
+  {id:'pirate', name:'Пират', price:300, body:'#8a2f2f', hat:'#23283f', pants:'#23283f', skinC:'#f2b48c', style:'band', tier:0},
+  {id:'candle', name:'Свечка', price:300, body:'#ffe9a8', hat:'#ff8c3a', pants:'#ffe9a8', skinC:'#ffe9a8', style:'halo', tier:0},
+  {id:'ninja', name:'Ниндзя', price:350, body:'#2a2f45', hat:'#2a2f45', pants:'#2a2f45', skinC:'#f2b48c', style:'band', tier:0},
+  {id:'knight', name:'Снежный рыцарь', price:350, body:'#9fb3d1', hat:'#6b7f9e', pants:'#5a6f8e', skinC:'#f2b48c', style:'cap', tier:0},
+  {id:'robot', name:'Робот', price:350, body:'#9fb3d1', hat:'#5a6f8e', pants:'#5a6f8e', skinC:'#9fb3d1', style:'band', tier:0},
+  {id:'xmastree', name:'Ёлочка', price:400, body:'#2aa752', hat:'#ffd23e', pants:'#6b4a2e', skinC:'#2aa752', style:'crown', tier:0},
+  {id:'snowmaiden', name:'Снегурочка', price:400, body:'#7fd4ff', hat:'#dfe9ff', pants:'#4a6fc4', skinC:'#f2d6c0', style:'crown', tier:0},
+  {id:'clown', name:'Клоун', price:400, body:'#ff5a8c', hat:'#ffd23e', pants:'#4a6fc4', skinC:'#f2b48c', style:'cap', tier:0},
+  {id:'astronaut', name:'Космонавт', price:400, body:'#e8eef7', hat:'#cfd8ea', pants:'#e8eef7', skinC:'#f2b48c', style:'cap', tier:0},
+  {id:'snowleopard', name:'Снежный барс', price:500, body:'#d9c8a8', hat:'#3a3f55', pants:'#d9c8a8', skinC:'#d9c8a8', style:'cap', tier:1},
+  {id:'owl', name:'Полярная сова', price:500, body:'#f4f8ff', hat:'#8a93a8', pants:'#f4f8ff', skinC:'#f4f8ff', style:'cap', tier:1},
+  {id:'iceking', name:'Ледяной король', price:600, body:'#a8e6ff', hat:'#dff6ff', pants:'#4a6fc4', skinC:'#cfe9ff', style:'crown', tier:1},
+  {id:'dragon', name:'Огненный дракон', price:650, body:'#ff5a3c', hat:'#b8321f', pants:'#8a2f2f', skinC:'#ffb066', style:'horns', tier:1},
+  {id:'llama', name:'Праздничная лама', price:700, body:'#f4f0ff', hat:'#e03c28', pants:'#f4f0ff', skinC:'#f4f0ff', style:'cap', tier:1},
+  {id:'viking', name:'Викин-снеговик', price:750, body:'#cfd8ea', hat:'#8a6242', pants:'#8a2f2f', skinC:'#f4f8ff', style:'horns', tier:1},
+  {id:'elfcmd', name:'Эльф-командир', price:800, body:'#2f8f3a', hat:'#e03c28', pants:'#e03c28', skinC:'#f2b48c', style:'elf', tier:1},
+  {id:'snowqueen', name:'Снежная королева', price:800, body:'#cfe9ff', hat:'#a8e6ff', pants:'#7fd4ff', skinC:'#f2d6c0', style:'crown', tier:1},
+  {id:'aurora', name:'Северное сияние', price:850, body:'#5affd4', hat:'#5a8cff', pants:'#b05aff', skinC:'#cfe9ff', style:'wizard', tier:1},
+  {id:'crystal', name:'Кристалл', price:900, body:'#9fd8ff', hat:'#6fd0ff', pants:'#3a9ad9', skinC:'#dff6ff', style:'crown', tier:1},
+  {id:'comet', name:'Комета', price:900, body:'#ffe9a8', hat:'#ffd23e', pants:'#ffb066', skinC:'#ffe9a8', style:'halo', tier:1},
+  {id:'reindeer', name:'Волшебный олень', price:900, body:'#8a5a2c', hat:'#ffd23e', pants:'#6b3f1a', skinC:'#c98a4b', style:'horns', tier:1},
+  {id:'santa', name:'Санта Марио 👑', price:1000, body:'#e03c28', hat:'#e03c28', pants:'#e03c28', skinC:'#f2b48c', style:'santa', tier:2},
+  {id:'goldmario', name:'Золотой Марио', price:1200, body:'#ffd23e', hat:'#b8860b', pants:'#b8860b', skinC:'#ffd23e', style:'crown', tier:2},
+  {id:'diamond', name:'Алмазный Марио', price:1500, body:'#9ff3ff', hat:'#5fd0e8', pants:'#2a9ad9', skinC:'#cfeeff', style:'crown', tier:2},
+  {id:'neon', name:'Призрак-неон', price:1500, body:'#5aff8c', hat:'#5aff8c', pants:'#1f8a3e', skinC:'#b0ffd0', style:'band', tier:2},
+  {id:'cybersanta', name:'Кибер-Санта', price:1600, body:'#e03c28', hat:'#5a8cff', pants:'#23283f', skinC:'#f2b48c', style:'santa', tier:2},
+  {id:'frostwar', name:'Полярный воин', price:1800, body:'#8a93a8', hat:'#5a6f8e', pants:'#4a5568', skinC:'#f2b48c', style:'cap', tier:2},
+  {id:'phoenix', name:'Феникс', price:1800, body:'#ff8c3a', hat:'#ff5a3c', pants:'#e03c28', skinC:'#ffd76e', style:'halo', tier:2},
+  {id:'starman', name:'Звёздный странник', price:2000, body:'#1c2350', hat:'#ffd23e', pants:'#1c2350', skinC:'#cfe9ff', style:'wizard', tier:2},
+  {id:'magicdeer', name:'Магический олень', price:2000, body:'#b05aff', hat:'#5affd4', pants:'#6a2fc4', skinC:'#e6c6ff', style:'horns', tier:2},
+  {id:'royalping', name:'Королевский пингвин', price:2000, body:'#23283f', hat:'#ffd23e', pants:'#6a2fc4', skinC:'#f4f8ff', style:'crown', tier:2},
+  {id:'icephoenix', name:'Ледяной феникс', price:2500, body:'#9fd8ff', hat:'#dff6ff', pants:'#4a6fc4', skinC:'#e6f6ff', style:'halo', tier:3},
+  {id:'chromem', name:'Хромированный Марио', price:3000, body:'#cfd8ea', hat:'#9fb3d1', pants:'#6b7f9e', skinC:'#e8eef7', style:'crown', tier:3},
+  {id:'spacesanta', name:'Космо-Санта', price:3500, body:'#2a2f6e', hat:'#e03c28', pants:'#1c2350', skinC:'#f2b48c', style:'santa', tier:3},
+  {id:'spirit', name:'Дух Нового года', price:4000, body:'#b0ffd0', hat:'#5affd4', pants:'#5a8cff', skinC:'#e6fff4', style:'halo', tier:3},
+  {id:'golddragon', name:'Золотой дракон', price:5000, body:'#ffd23e', hat:'#b8860b', pants:'#8a6a1e', skinC:'#ffe9a8', style:'horns', tier:3},
+  {id:'rainbowmage', name:'Радужный волшебник', price:6000, body:'#ff5a8c', hat:'#5a8cff', pants:'#5affd4', skinC:'#ffd76e', style:'wizard', tier:3},
+  {id:'titan', name:'Снежный титан', price:8000, body:'#dff2ff', hat:'#9fb3d1', pants:'#7fd4ff', skinC:'#f4f8ff', style:'crown', tier:3},
+  {id:'winterking', name:'Король Зимы 👑', price:10000, body:'#4a6fc4', hat:'#a8e6ff', pants:'#1c2350', skinC:'#dff6ff', style:'crown', tier:3}
+];
+const TIERS = [['Обычные','#8a93a8'],['Редкие','#5a8cff'],['Эпические','#b05aff'],['Легендарные','#ffd23e']];
+
+// ---------- ЗВУК ----------
+let audioCtx = null, musicOn = true, musicTimer = null, noteIdx = 0;
+function ac() { if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } return audioCtx; }
+function beep(freq, dur, type, vol) {
+  const c = ac(); if (!c) return;
+  const o = c.createOscillator(), g = c.createGain();
+  o.type = type || 'square'; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol || .06, c.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001, c.currentTime + dur);
+  o.connect(g); g.connect(c.destination); o.start(); o.stop(c.currentTime + dur);
+}
+const MELODY = [659,659,784,659,523,587,659,494,523,587,659,523,587,494,440,440,494,587,659,784,659,523,587,659,494,523,587,659,523,587,494,440];
+function musicLoop() {
+  if (!musicOn) return;
+  beep(MELODY[noteIdx % MELODY.length], .18, 'square', .04);
+  noteIdx++;
+  musicTimer = setTimeout(musicLoop, 220);
+}
+function toggleMusic() {
+  musicOn = !musicOn;
+  if (musicOn) musicLoop(); else clearTimeout(musicTimer);
+  toast(musicOn ? '🎵 Музыка вкл' : '🔇 Музыка выкл');
+}
+function sCoin() { beep(988, .08, 'square', .08); setTimeout(() => beep(1319, .12, 'square', .08), 70); }
+function sJump() { beep(392, .1, 'square', .05); }
+function sStomp() { beep(196, .12, 'sawtooth', .07); }
+function sHurt() { beep(150, .3, 'sawtooth', .09); }
+function sBuy() { [523,659,784,1047].forEach((f,i) => setTimeout(() => beep(f,.12,'triangle',.08), i*90)); }
+
+// ---------- УРОВНИ ----------
+const LEVELS = [
+[
+"                                                                                                    ",
+"                                                                                                    ",
+"                                        o o o                                                       ",
+"                                       =======                                                      ",
+"                  o o                                        o o o                                  ",
+"                 =====             o o                      =======                                 ",
+"                                    ===             o                       E                        ",
+"        F        o       S                  ====        =====           o o o             o o       ",
+"##############################   ###########    ####################################   #############",
+"##############################   ###########    ####################################   #############",
+],
+[
+"                                                                                                                          ",
+"                              o o o                                                                                       ",
+"                             =======                                     o                                                ",
+"         o o                          o o                    M          ===          o o                          E      ",
+"        =====          S             =====                                          =====            o o o               ",
+"                   o o o                    o     o                                     S         =======               ",
+"      F        =======           M              =====          o o                                  o                    ",
+"###########         #######################          ####################   #####################   #######################",
+"###########         #######################          ####################   #####################   #######################",
+],
+[
+"                                                                                                                                  ",
+"                    o o                     o o o                                            o o                                 ",
+"                   =====                   =======                                        =======                                ",
+"        o                 S                        o          M          M                    S                E                 ",
+"       ===        o o o                  o        ===                                     o o o         o o                     ",
+"              F          ====      M            =====      o o                o o                 o      =======                 ",
+"#################       ###################################      ##########################   #####################################",
+"#################       ###################################      ##########################   #####################################",
+],
+[
+"                                                                                                                                          ",
+"                o o o               o                       o o o                      o                                                ",
+"               =======             ===                     =======                    ===          o o o                                 ",
+"        S                 M               S           M                    S        M          =======          S             E         ",
+"   o         o o o        o o       o o                    o o          o o o                  o                o o o                   ",
+"  ===      =======       =====     =====        o         =====        =======                 o              =======                   ",
+"      F               o                    o o       =====                                                                 o            ",
+"#############   #####################   ##############      #########################################   #################################",
+"#############   #####################   ##############      #########################################   #################################",
+],
+[
+"                                                                                                                                                ",
+"         o o o          o o o              o o                 o o o                  o o o                    o o o                         ",
+"        =======        =======            =====               =======                =======                  =======                        ",
+"    M          S               M      S          M      S             M       S             M       S           M        S          E       ",
+"   o o o              o o o                                      o o o                          o o o                                        ",
+"  =======     o      =======      o        o o        o        =======        o o       o o    =======        o o      o o                   ",
+"        F    ===              o   ===      =====      ===             o       =====      ===           o       ====     ===                  ",
+"#########   #######################   #############   ####################   ######################   #############################   ###########",
+"#########   #######################   #############   ######################   ######################   #############################   ###########",
+],
+];
+
+// ---------- СОСТОЯНИЕ ----------
+let state = 'menu', levelIdx = 0, level = null, lw = 0, lh = 0;
+let player = null, enemies = [], coins = [], platforms = [], finishX = 0, spawnX = 0;
+let camX = 0, camY = 0, snow = [], coinsRun = 0, timeSec = 0;
+let finToastT = -5, shopFrom = 'menu';
+const keys = {};
+
+// ---------- ПОСТРОЕНИЕ УРОВНЯ ----------
+function buildLevel(i) {
+  const rows = LEVELS[i]; lh = rows.length; lw = rows[0].length;
+  level = []; enemies = []; coins = []; platforms = [];
+  for (let y = 0; y < lh; y++) {
+    level[y] = [];
+    for (let x = 0; x < lw; x++) {
+      const c = rows[y][x] || ' ';
+      let t = ' ';
+      if (c === '#') t = '#'; else if (c === '=') t = '=';
+      level[y][x] = t;
+      const px = x * TS, py = y * TS;
+      if (c === 'o') coins.push({ x: px + TS/2, y: py + TS/2, got: false, ph: Math.random()*6 });
+      if (c === 'S') enemies.push({ x: px, y: py - TS*.4, w: TS*.8, h: TS*.9, dir: -1, dead: 0, speed: TS*1.6 + i*TS*.5 });
+      if (c === 'M') platforms.push({ x: px, y: py, w: TS*2.2, h: TS*.5, x0: px, y0: py, ax: x % 2 === 0, range: TS*3, sp: .9 + i*.2, t: Math.random()*3, dx: 0 });
+      if (c === 'F') spawnX = px;
+      if (c === 'E') finishX = px;
+    }
+  }
+  player = { x: spawnX, y: (lh - 3) * TS, vx: 0, vy: 0, w: TS*.7, h: TS*.92, onGround: false, face: 1, dead: 0, anim: 0, ride: null };
+  camX = Math.max(0, player.x - W/2); camY = Math.min(0, H - lh*TS);
+  coinsRun = 0; timeSec = 0; finToastT = -5;
+}
+
+function tileAt(px, py) {
+  const tx = Math.floor(px / TS), ty = Math.floor(py / TS);
+  if (tx < 0 || tx >= lw) return '#';
+  if (ty < 0) return ' ';
+  if (ty >= lh) return ' ';
+  return level[ty][tx];
+}
+function solid(px, py) { const t = tileAt(px, py); return t === '#' || t === '='; }
+
+// ---------- ФИЗИКА ----------
+function isLocked() { return coinsRun < COINS_NEED; }
+
+function moveX(dx) {
+  const p = player;
+  p.x += dx;
+  const top = p.y + 4, bot = p.y + p.h - 4;
+  if (dx > 0) {
+    const right = p.x + p.w;
+    if (solid(right, top) || solid(right, bot) || solid(right, (top+bot)/2)) { p.x = Math.floor(right/TS)*TS - p.w - .01; p.vx = 0; }
+  } else if (dx < 0) {
+    if (solid(p.x, top) || solid(p.x, bot) || solid(p.x, (top+bot)/2)) { p.x = (Math.floor(p.x/TS)+1)*TS + .01; p.vx = 0; }
+  }
+  if (p.x < 0) { p.x = 0; p.vx = 0; }
+  const wallX = isLocked() ? finishX - TS*.4 - p.w : lw*TS - p.w;
+  if (p.x > wallX) { p.x = wallX; p.vx = 0; }
+}
+function moveY(dy) {
+  const p = player;
+  p.y += dy;
+  const left = p.x + 4, right = p.x + p.w - 4;
+  if (dy > 0) {
+    const bot = p.y + p.h;
+    if (solid(left, bot) || solid(right, bot)) {
+      p.y = Math.floor(bot/TS)*TS - p.h - .01; p.vy = 0; p.onGround = true; p.ride = null; return;
+    }
+    for (const pl of platforms) {
+      if (p.x + p.w > pl.x + 4 && p.x < pl.x + pl.w - 4 && bot >= pl.y && bot <= pl.y + pl.h + 12) {
+        p.y = pl.y - p.h - .01; p.vy = 0; p.onGround = true; p.ride = pl; return;
+      }
+    }
+    p.ride = null;
+  } else if (dy < 0) {
+    const top = p.y;
+    if (solid(left, top) || solid(right, top)) { p.y = (Math.floor(top/TS)+1)*TS + .01; p.vy = 0; }
+    for (const pl of platforms) {
+      if (p.x + p.w > pl.x + 4 && p.x < pl.x + pl.w - 4 && top <= pl.y + pl.h && top >= pl.y - 12 && p.vy < 0) { p.y = pl.y + pl.h + .01; p.vy = 0; }
+    }
+  }
+}
+
+// ---------- ИГРОВОЙ ЦИКЛ ----------
+const STEP = 1/120;
+let acc = 0, lastT = 0;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (state !== 'play') { lastT = t; return; }
+  if (!lastT) lastT = t;
+  let dt = Math.min(.1, (t - lastT) / 1000); lastT = t; acc += dt;
+  while (acc >= STEP) { physStep(STEP); acc -= STEP; }
+  draw();
+}
+function physStep(dt) {
+  const p = player;
+  timeSec += dt;
+  // параметры движения (в пикселях в секунду)
+  const g = 30 * TS;                                  // гравитация
+  const jumpV = Math.sqrt(2 * g * 3.4 * TS);          // прыжок на 3,4 клетки
+  const maxV = 6 * TS + levelIdx * TS * .15;          // бег ~6 клеток/с
+  const ACC = 20 * TS;                                // разгон
+  let dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  if (dir) { p.vx += dir * ACC * dt; p.face = dir; p.anim += dt * 10; }
+  else p.vx *= Math.exp(-(p.onGround ? 10 : 2) * dt);
+  p.vx = Math.max(-maxV, Math.min(maxV, p.vx));
+  if (keys.jump && p.onGround) { p.vy = -jumpV; p.onGround = false; sJump(); keys.jump = false; }
+  p.vy += g * dt; p.vy = Math.min(p.vy, 26 * TS);
+
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(p.vx), Math.abs(p.vy)) * dt / (TS * .4)));
+  p.onGround = false;
+  for (let s = 0; s < steps; s++) { moveX(p.vx * dt / steps); moveY(p.vy * dt / steps); }
+  if (p.ride) p.x += p.ride.dx || 0;
+
+  for (const pl of platforms) {
+    pl.t += dt * pl.sp;
+    const nx = pl.ax ? pl.x0 + Math.sin(pl.t) * pl.range : pl.x;
+    const ny = pl.ax ? pl.y : pl.y0 + Math.sin(pl.t) * pl.range;
+    pl.dx = nx - pl.x; pl.x = nx; pl.y = ny;
+  }
+
+  // монеты
+  for (const c of coins) {
+    if (!c.got && Math.abs(p.x + p.w/2 - c.x) < TS*.6 && Math.abs(p.y + p.h/2 - c.y) < TS*.7) {
+      c.got = true; coinsRun++; money += 20; sCoin();
+    }
+  }
+
+  // снеговики
+  for (const e of enemies) {
+    if (e.dead > 0) { e.dead += dt; continue; }
+    e.x += e.dir * e.speed * dt;
+    if (solid(e.x + (e.dir > 0 ? e.w : 0), e.y + e.h/2) || e.x < TS || e.x > (lw-1.2)*TS) e.dir *= -1;
+    if (p.x + p.w > e.x + 6 && p.x < e.x + e.w - 6 && p.y + p.h > e.y + 10 && p.y < e.y + e.h) {
+      if (p.vy > 120 && p.y + p.h < e.y + e.h*.6) { e.dead = .01; p.vy = -jumpV*.45; money += 100; sStomp(); }
+      else hurt();
+    }
+  }
+
+  // финиш — только с монетами
+  if (!isLocked() && p.x + p.w > finishX + TS*.3) levelComplete();
+
+  if (p.y > lh * TS + 100) hurt(true);
+
+  const tx = p.x + p.w/2 - W/2, ty = Math.min(0, Math.max(H - lh*TS, p.y - H*.55));
+  camX += (tx - camX) * .12; camY += (ty - camY) * .1;
+  camX = Math.max(0, Math.min(lw*TS - W, camX));
+
+  if (snow.length < 120 && Math.random() < .5) snow.push({ x: Math.random()*W, y: -10, r: 1+Math.random()*2.5, v: .4+Math.random() });
+  for (const f of snow) { f.y += f.v; f.x += Math.sin(f.y*.02)*.4; }
+  snow = snow.filter(f => f.y < H + 10);
+}
+function hurt(fell) {
+  if (player.dead) return;
+  player.dead = 1; sHurt();
+  setTimeout(() => {
+    money = Math.max(0, money - 25);
+    buildLevel(levelIdx);
+    toast(fell ? 'Упал! −25 ₽' : 'Ой! −25 ₽');
+  }, 600);
+}
+
+// ---------- РИСОВАНИЕ СКИНА ----------
+function drawSkin(c, x, y, w, h, sk, face, walk) {
+  c.save(); c.translate(x + w/2, y);
+  if (face < 0) c.scale(-1, 1);
+  const bw = w*.86, leg = walk ? Math.sin(walk)*3 : 0;
+  c.fillStyle = sk.pants;
+  c.fillRect(-bw/2, h*.72, bw*.42, h*.26 + leg);
+  c.fillRect(bw*.08, h*.72, bw*.42, h*.26 - leg);
+  c.fillStyle = sk.body; c.fillRect(-bw/2, h*.3, bw, h*.44);
+  c.fillStyle = 'rgba(20,30,70,.45)'; c.fillRect(-bw*.3, h*.42, bw*.6, h*.14);
+  c.fillStyle = sk.skinC; c.fillRect(-bw*.38, h*.06, bw*.76, h*.26);
+  c.fillStyle = '#222'; c.fillRect(bw*.12, h*.12, 3, 4);
+  c.fillStyle = '#5a2c14'; c.fillRect(bw*.02, h*.24, bw*.3, 2);
+  const st = sk.style || 'cap';
+  if (st === 'cap') {
+    c.fillStyle = sk.hat; c.fillRect(-bw*.42, h*0, bw*.9, h*.08);
+    c.fillRect(0, h*.04, bw*.5, h*.05);
+  } else if (st === 'santa') {
+    c.fillStyle = '#fff'; c.fillRect(-bw*.38, h*.22, bw*.8, h*.12);
+    c.fillStyle = sk.hat; c.fillRect(-bw*.45, h*0, bw*.9, h*.08);
+    c.fillRect(-bw*.1, h*(-.06), bw*.22, h*.08);
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(bw*.14, h*(-.04), 3, 0, 7); c.fill();
+  } else if (st === 'crown') {
+    c.fillStyle = sk.hat; c.beginPath();
+    c.moveTo(-bw*.42, h*.06); c.lineTo(-bw*.42, h*(-.02)); c.lineTo(-bw*.21, h*.03);
+    c.lineTo(0, h*(-.08)); c.lineTo(bw*.21, h*.03); c.lineTo(bw*.42, h*(-.02)); c.lineTo(bw*.42, h*.06);
+    c.closePath(); c.fill();
+    c.fillStyle = '#fff'; c.fillRect(-bw*.03, h*(-.03), 3, 3);
+  } else if (st === 'wizard') {
+    c.fillStyle = sk.hat; c.beginPath();
+    c.moveTo(-bw*.35, h*.03); c.lineTo(0, h*(-.3)); c.lineTo(bw*.35, h*.03); c.closePath(); c.fill();
+    c.fillStyle = '#ffd23e'; c.beginPath(); c.arc(0, h*(-.3), 3.5, 0, 7); c.fill();
+  } else if (st === 'horns') {
+    c.strokeStyle = sk.hat; c.lineWidth = 3; c.beginPath();
+    c.moveTo(-bw*.18, h*.06); c.lineTo(-bw*.3, h*(-.14)); c.moveTo(-bw*.25, h*(-.03)); c.lineTo(-bw*.38, h*(-.09));
+    c.moveTo(bw*.18, h*.06); c.lineTo(bw*.3, h*(-.14)); c.moveTo(bw*.25, h*(-.03)); c.lineTo(bw*.38, h*(-.09));
+    c.stroke();
+  } else if (st === 'halo') {
+    c.strokeStyle = sk.hat; c.lineWidth = 3;
+    c.beginPath(); c.ellipse(0, h*(-.06), bw*.3, h*.05, 0, 0, 7); c.stroke();
+  } else if (st === 'band') {
+    c.fillStyle = sk.hat; c.fillRect(-bw*.38, h*.13, bw*.76, h*.06);
+  } else if (st === 'elf') {
+    c.fillStyle = sk.hat; c.beginPath();
+    c.moveTo(-bw*.35, h*.04); c.lineTo(bw*.05, h*(-.26)); c.lineTo(bw*.35, h*.04); c.closePath(); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(bw*.05, h*(-.26), 3, 0, 7); c.fill();
+  }
+  c.restore();
+}
+
+// ---------- РИСОВАНИЕ ----------
+function draw() {
+  const c = ctx;
+  const g = c.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0b1026'); g.addColorStop(.6, '#1a2450'); g.addColorStop(1, '#2c3a6e');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  c.fillStyle = '#fdf6d8'; c.beginPath(); c.arc(W*.82, H*.14, Math.min(W,H)*.05, 0, 7); c.fill();
+  c.fillStyle = '#fff';
+  for (let i = 0; i < 40; i++) {
+    const sx = (i*173) % W, sy = (i*97) % (H*.5);
+    c.globalAlpha = .3 + .5*Math.abs(Math.sin(timeSec + i));
+    c.fillRect(sx, sy, 2, 2);
+  }
+  c.globalAlpha = 1;
+
+  c.save(); c.translate(-camX, -camY);
+
+  for (let y = 0; y < lh; y++) for (let x = Math.floor(camX/TS); x < Math.min(lw, (camX+W)/TS + 1); x++) {
+    const t = level[y][x]; if (t === ' ') continue;
+    const px = x*TS, py = y*TS;
+    if (t === '#') {
+      c.fillStyle = '#e8f0ff'; c.fillRect(px, py, TS, TS*.25);
+      c.fillStyle = '#6b4a2e'; c.fillRect(px, py + TS*.25, TS, TS*.75);
+      c.fillStyle = '#8a6242';
+      for (let k = 0; k < 3; k++) c.fillRect(px + 6 + k*14, py + TS*.4 + (k%2)*12, 8, 8);
+    } else if (t === '=') {
+      c.fillStyle = '#4a6fc4'; c.fillRect(px, py, TS, TS*.5);
+      c.fillStyle = '#fff'; c.fillRect(px, py, TS, TS*.14);
+      c.fillStyle = '#2c4a94'; c.fillRect(px + TS*.2, py + TS*.3, TS*.6, TS*.12);
+    }
+  }
+  for (const pl of platforms) {
+    c.fillStyle = '#c9a44a'; c.fillRect(pl.x, pl.y, pl.w, pl.h);
+    c.fillStyle = '#ffe9a8'; c.fillRect(pl.x, pl.y, pl.w, pl.h*.3);
+    c.fillStyle = '#8a6a1e'; c.fillRect(pl.x, pl.y + pl.h*.7, pl.w, pl.h*.3);
+  }
+  for (const cn of coins) {
+    if (cn.got) continue;
+    const s = Math.abs(Math.sin(timeSec*3 + cn.ph));
+    const cy = cn.y + Math.sin(timeSec*2 + cn.ph)*4;
+    c.fillStyle = '#ffd23e'; c.beginPath();
+    c.ellipse(cn.x, cy, TS*.16*(.5+.5*s), TS*.2, 0, 0, 7); c.fill();
+    c.fillStyle = '#b8860b'; c.beginPath();
+    c.ellipse(cn.x, cy, TS*.16*(.5+.5*s)*.5, TS*.2*.8, 0, 0, 7); c.fill();
+  }
+  for (const e of enemies) {
+    if (e.dead > 0) c.globalAlpha = Math.max(0, 1 - e.dead*3);
+    const ex = e.x, ey = e.y, ew = e.w;
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(ex + ew/2, ey + ew*.62, ew*.42, 0, 7); c.fill();
+    c.beginPath(); c.arc(ex + ew/2, ey + ew*.28, ew*.3, 0, 7); c.fill();
+    c.fillStyle = '#222'; c.fillRect(ex + ew*.4, ey + ew*.22, 3, 3); c.fillRect(ex + ew*.56, ey + ew*.22, 3, 3);
+    c.fillStyle = '#ff8c3a'; c.fillRect(ex + ew*.48, ey + ew*.32, ew*.3, 3);
+    c.fillStyle = '#333a55'; c.fillRect(ex + ew*.24, ey + ew*.08, ew*.52, ew*.06);
+    c.fillRect(ex + ew*.36, ey - ew*.06, ew*.28, ew*.14);
+    c.fillStyle = '#e03c28'; c.fillRect(ex + ew*.3, ey + ew*.5, ew*.4, ew*.06);
+    c.globalAlpha = 1;
+  }
+
+  // ёлка-финиш (спит, пока монет меньше нормы)
+  const locked = isLocked();
+  const fx = finishX, fy = (lh - 6) * TS;
+  c.save();
+  if (locked) c.globalAlpha = .65;
+  c.fillStyle = '#6b4a2e'; c.fillRect(fx + TS*.4, fy + TS*2.6, TS*.3, TS*1.4);
+  for (let i = 0; i < 3; i++) {
+    c.fillStyle = locked ? (i % 2 ? '#2a5a42' : '#347a52') : (i % 2 ? '#1f8a3e' : '#2aa752');
+    const wY = fy + TS*(1 + i*.8), wW = TS*(1.6 - i*.35);
+    c.beginPath(); c.moveTo(fx + TS, wY - TS*.6); c.lineTo(fx + TS + wW/2, wY + TS*.5); c.lineTo(fx + TS - wW/2, wY + TS*.5); c.fill();
+  }
+  const bs = locked ? 1 : 1 + .2*Math.sin(timeSec*4);
+  c.fillStyle = locked ? '#8a93a8' : '#ffd23e';
+  c.beginPath(); c.arc(fx + TS, fy + TS*.75, TS*.16*bs, 0, 7); c.fill();
+  if (!locked) for (let i = 0; i < 6; i++) {
+    c.fillStyle = ['#ff5a5a','#5aff8c','#5ab0ff','#ffd23e'][i % 4];
+    c.fillRect(fx + TS*.7 + (i%2)*TS*.5, fy + TS*(1.2 + i*.42), 5, 5);
+  }
+  c.restore();
+  // табличка с замком и счётчиком
+  c.fillStyle = 'rgba(8,12,40,.9)';
+  const sw = TS*3.2, sh = TS*.9, sx = fx + TS - sw/2, sy = fy - TS*.55;
+  c.fillRect(sx, sy, sw, sh);
+  c.fillStyle = '#ffd76e'; c.font = 'bold ' + Math.round(TS*.4) + 'px Segoe UI'; c.textAlign = 'center';
+  c.fillText(locked ? '🔒 🪙 ' + coinsRun + '/' + COINS_NEED : '🔓 Готово!', sx + sw/2, sy + sh*.66);
+  c.textAlign = 'left';
+
+  const sk = SKINS.find(s => s.id === save.skin) || SKINS[0];
+  if (!player.dead) drawSkin(c, player.x, player.y, player.w, player.h, sk, player.face, player.onGround && Math.abs(player.vx) > .5 ? player.anim : 0);
+
+  c.restore();
+
+  c.fillStyle = 'rgba(255,255,255,.8)';
+  for (const f of snow) { c.beginPath(); c.arc(f.x, f.y, f.r, 0, 7); c.fill(); }
+
+  // HUD
+  c.fillStyle = 'rgba(8,12,40,.6)'; c.fillRect(0, 0, W, 44);
+  c.fillStyle = '#ffd76e'; c.font = 'bold 20px Segoe UI'; c.textAlign = 'left';
+  c.fillText('💰 ' + money + ' ₽', 14, 30);
+  c.fillStyle = locked ? '#fff' : '#41c46a'; c.font = 'bold 18px Segoe UI';
+  c.fillText('Уровень ' + (levelIdx + 1) + '/5 · 🪙 ' + coinsRun + '/' + COINS_NEED, 160, 29);
+  c.fillStyle = '#fff';
+  const prog = Math.min(1, player.x / Math.max(1, finishX));
+  c.fillStyle = 'rgba(255,255,255,.3)'; c.fillRect(W*.45, 12, W*.4, 10);
+  c.fillStyle = '#41c46a'; c.fillRect(W*.45, 12, W*.4*prog, 10);
+  c.textAlign = 'left';
+}
+
+// ---------- ЭКРАНЫ ----------
+const $ = id => document.getElementById(id);
+let msgAction = () => {};
+function showMsg(title, text, btnText, action) {
+  state = 'msg';
+  $('msgTitle').textContent = title; $('msgText').textContent = text;
+  $('msgBtn').textContent = btnText; msgAction = action;
+  $('msgOv').style.display = 'flex';
+}
+function toast(text) {
+  const d = document.createElement('div');
+  d.textContent = text; d.style.cssText = 'position:fixed;top:56px;left:50%;transform:translateX(-50%);' +
+    'background:rgba(8,12,40,.9);color:#ffd76e;padding:8px 18px;border-radius:10px;z-index:20;font-size:16px';
+  document.body.appendChild(d); setTimeout(() => d.remove(), 1800);
+}
+function startGame() {
+  $('menu').style.display = 'none';
+  state = 'play'; buildLevel(levelIdx);
+  const c2 = ac(); if (c2 && c2.state === 'suspended') c2.resume();
+  if (musicOn && !musicTimer) musicLoop();
+}
+function levelComplete() {
+  money += 500;
+  if (levelIdx >= LEVELS.length - 1) {
+    money += 2000;
+    showMsg('🏆 Победа!', 'Все 5 уровней пройдены! Бонус +2000 ₽. За этот запуск: ' + money + ' ₽', 'В меню', () => {
+      $('msgOv').style.display = 'none'; state = 'menu'; $('menu').style.display = 'flex'; updMoney();
+    });
+  } else {
+    levelIdx++;
+    showMsg('🎉 Уровень ' + levelIdx + ' пройден!', '+500 ₽! Дальше сложнее.', 'Дальше', () => {
+      $('msgOv').style.display = 'none'; state = 'play'; buildLevel(levelIdx);
+    });
+  }
+}
+function updMoney() { $('moneyLbl').textContent = '💰 ' + money + ' ₽'; }
+
+// ---------- МАГАЗИН ----------
+function openShop() {
+  if (state !== 'play' && state !== 'menu') return;
+  shopFrom = state; state = 'shop';
+  $('menu').style.display = 'none';
+  $('shopOv').style.display = 'flex';
+  renderShop();
+}
+function closeShop() {
+  $('shopOv').style.display = 'none';
+  if (shopFrom === 'play') state = 'play';
+  else { state = 'menu'; $('menu').style.display = 'flex'; updMoney(); }
+}
+function renderShop() {
+  $('shopMoney').textContent = '💰 У тебя: ' + money + ' ₽';
+  const grid = $('shopGrid'); grid.innerHTML = '';
+  for (let t = 0; t < TIERS.length; t++) {
+    const list = SKINS.filter(s => (s.tier || 0) === t);
+    if (!list.length) continue;
+    const h = document.createElement('div'); h.className = 'tier-h';
+    h.textContent = TIERS[t][0] + ' (' + list.length + ')';
+    h.style.borderLeftColor = TIERS[t][1];
+    grid.appendChild(h);
+    for (const s of list) {
+      const d = document.createElement('div'); d.className = 'skin';
+      d.style.borderColor = TIERS[t][1];
+      const pc = document.createElement('canvas'); pc.width = 64; pc.height = 64;
+      drawSkin(pc.getContext('2d'), 14, 10, 36, 44, s, 1, 0);
+      d.appendChild(pc);
+      const nm = document.createElement('div'); nm.className = 'name'; nm.textContent = s.name; d.appendChild(nm);
+      const b = document.createElement('button'); b.className = 'btn';
+      b.style.cssText = 'padding:6px 8px;font-size:12px;width:100%';
+      const owned = save.skins.includes(s.id);
+      if (owned && save.skin === s.id) { b.textContent = '✓ Надето'; b.disabled = true; }
+      else if (owned) { b.textContent = 'Надеть'; b.onclick = () => { save.skin = s.id; persist(); renderShop(); toast('Скин надет!'); }; }
+      else {
+        b.textContent = s.price + ' ₽'; b.disabled = money < s.price;
+        b.onclick = () => {
+          if (money < s.price) return;
+          money -= s.price; save.skins.push(s.id); save.skin = s.id; persist(); sBuy();
+          renderShop(); toast('Куплено: ' + s.name + '!');
+        };
+      }
+      d.appendChild(b); grid.appendChild(d);
+    }
+  }
+}
+// переключение магазина по клавише E
+function toggleShop() {
+  if (state === 'shop') closeShop();
+  else openShop();
+}
+document.addEventListener('keydown', ev => {
+  if (ev.code === 'KeyE' && !ev.repeat) { ev.preventDefault(); toggleShop(); }
+});
+
+// ---------- УПРАВЛЕНИЕ ----------
+window.addEventListener('keydown', e => {
+  const k = e.code;
+  if (k === 'ArrowLeft' || k === 'KeyA' || k === 'KeyF') keys.left = true;
+  if (k === 'ArrowRight' || k === 'KeyD' || k === 'KeyB') keys.right = true;
+  if (k === 'Space' || k === 'ArrowUp' || k === 'KeyW' || k === 'KeyC') { keys.jump = true; e.preventDefault(); }
+  if (k === 'KeyM') toggleMusic();
+  if (k === 'Enter' && state === 'menu') startGame();
+  if (k === 'Escape' && state === 'play') showMsg('⏸ Пауза', 'Уровень ' + (levelIdx+1) + ' · За этот запуск: ' + money + ' ₽', 'Продолжить', () => { $('msgOv').style.display = 'none'; state = 'play'; });
+});
+window.addEventListener('keyup', e => {
+  const k = e.code;
+  if (k === 'ArrowLeft' || k === 'KeyA' || k === 'KeyF') keys.left = false;
+  if (k === 'ArrowRight' || k === 'KeyD' || k === 'KeyB') keys.right = false;
+  if (k === 'Space' || k === 'ArrowUp' || k === 'KeyW' || k === 'KeyC') keys.jump = false;
+});
+function bindTouch(id, key) {
+  const el = $(id);
+  const on = e => { e.preventDefault(); keys[key] = true; };
+  const off = e => { e.preventDefault(); keys[key] = false; };
+  el.addEventListener('touchstart', on); el.addEventListener('touchend', off); el.addEventListener('touchcancel', off);
+  el.addEventListener('mousedown', on); el.addEventListener('mouseup', off);
+}
+bindTouch('tLeft', 'left'); bindTouch('tRight', 'right'); bindTouch('tJump', 'jump');
+$('tShop').addEventListener('touchstart', e => { e.preventDefault(); toggleShop(); });
+$('tShop').addEventListener('mousedown', e => { e.preventDefault(); toggleShop(); });
+if ('ontouchstart' in window) {
+  document.querySelectorAll('.touch').forEach(t => t.style.display = 'block');
+  $('tShop').style.display = 'block';
+}
+
+// ---------- СТАРТ ----------
+resize();
+buildLevel(0);
+updMoney();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
